@@ -214,6 +214,20 @@ AVAILABILITY_PREFS = [
 NL, TAB, CR = chr(10), chr(9), chr(13)  # (sortores / tab / CR -- escape nelkul)
 
 
+def normalize_quoted_scalars(text):
+    """Avoid SmartThings CLI indentation errors without reserializing the profile."""
+    edits = []
+    for token in yaml.scan(text):
+        if (isinstance(token, yaml.tokens.ScalarToken)
+                and token.style in ('"', "'")
+                and token.start_mark.line != token.end_mark.line):
+            edits.append((token.start_mark.index, token.end_mark.index,
+                          json.dumps(token.value, ensure_ascii=False)))
+    for start, end, value in reversed(edits):
+        text = text[:start] + value + text[end:]
+    return text
+
+
 def add_broker_preferences(profiles_dir, include_broker=True):
     """A kozzeteheto buildben minden profil megkapja a broker-beallitasokat.
     Szoveges beszuras, NEM yaml-ujrairas: a PyYAML a YAML 1.1 szerint az on/off/yes/no ertekeket
@@ -242,7 +256,10 @@ def add_broker_preferences(profiles_dir, include_broker=True):
         else:
             dump = yaml.safe_dump({"preferences": prefs}, sort_keys=False, allow_unicode=True)
             text = text.rstrip(NL) + NL + dump
-        yaml.safe_load(text.replace(TAB, "  "))  # ervenyes YAML maradt?
+        before = yaml.safe_load(text.replace(TAB, "  "))
+        text = normalize_quoted_scalars(text)
+        if yaml.safe_load(text.replace(TAB, "  ")) != before:
+            raise ValueError(f"Profile changed during YAML normalization: {f}")
         f.write_text(text, encoding="utf-8", newline=NL)
 
 
