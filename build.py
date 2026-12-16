@@ -122,8 +122,7 @@ def main(argv):
         shutil.copy2(f, out / "src" / f.name)
 
     # 4. config (secrets; public build: empty -> broker from device preferences)
-    if public:
-        add_broker_preferences(out / "profiles")
+    add_broker_preferences(out / "profiles", include_broker=public)
     conf = [
         "-- GENERALT (st-edge/build.py), ne szerkeszd. Forras: .st-bridge.json",
         "return {",
@@ -199,11 +198,23 @@ BROKER_PREFS = [
      "definition": {"stringType": "password", "minLength": 0, "maxLength": 100, "default": ""}},
 ]
 
+AVAILABILITY_PREFS = [
+    {"name": "stbAvailMode", "title": "MQTT device availability",
+     "description": "Applies to this device only, for mains switches/lights with refresh. "
+                    "Conservative: probe after 10 minutes, offline after 20 minutes. "
+                    "Fast: probe after 30 seconds, offline after 60 seconds; increases radio traffic. "
+                    "Battery devices are not polled.",
+     "required": False, "preferenceType": "enumeration",
+     "definition": {"options": {"conservative": "Conservative (10 / 20 minutes)",
+                                "fast": "Fast (30 / 60 seconds)"},
+                    "default": "conservative"}},
+]
+
 
 NL, TAB, CR = chr(10), chr(9), chr(13)  # (sortores / tab / CR -- escape nelkul)
 
 
-def add_broker_preferences(profiles_dir):
+def add_broker_preferences(profiles_dir, include_broker=True):
     """A kozzeteheto buildben minden profil megkapja a broker-beallitasokat.
     Szoveges beszuras, NEM yaml-ujrairas: a PyYAML a YAML 1.1 szerint az on/off/yes/no ertekeket
     logikaiva alakitana, es a SmartThings elutasitja (vagy csendben mast jelentene) a profilt.
@@ -211,7 +222,11 @@ def add_broker_preferences(profiles_dir):
     ws = "[ " + TAB + "]*"
     for f in sorted(profiles_dir.glob("*.y*ml")):
         text = f.read_text(encoding="utf-8").replace(CR + NL, NL)
-        if "stbMqttHost" in text:
+        existing = yaml.safe_load(text.replace(TAB, "  ")) or {}
+        names = {p.get("name") for p in (existing.get("preferences") or []) if isinstance(p, dict)}
+        prefs = [p for p in ((BROKER_PREFS if include_broker else []) + AVAILABILITY_PREFS)
+                 if p["name"] not in names]
+        if not prefs:
             continue
         m = re.search("^preferences:" + ws + "(?:" + re.escape("[]") + ")?" + ws + "$", text, re.M)
         if m and "[" in m.group(0):  # "preferences: []" -> ures lista helyett a mieink
@@ -221,11 +236,11 @@ def add_broker_preferences(profiles_dir):
             rest = text[m.end():]
             im = re.search("^(" + ws + ")- ", rest, re.M)
             indent = im.group(1) if im else ""
-            dump = yaml.safe_dump(BROKER_PREFS, sort_keys=False, allow_unicode=True)
+            dump = yaml.safe_dump(prefs, sort_keys=False, allow_unicode=True)
             block = "".join(indent + line + NL for line in dump.splitlines())
             text = text[:m.end()] + NL + block.rstrip(NL) + rest
         else:
-            dump = yaml.safe_dump({"preferences": BROKER_PREFS}, sort_keys=False, allow_unicode=True)
+            dump = yaml.safe_dump({"preferences": prefs}, sort_keys=False, allow_unicode=True)
             text = text.rstrip(NL) + NL + dump
         yaml.safe_load(text.replace(TAB, "  "))  # ervenyes YAML maradt?
         f.write_text(text, encoding="utf-8", newline=NL)

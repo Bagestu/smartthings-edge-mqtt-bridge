@@ -1,6 +1,11 @@
 SmartThings Edge -> MQTT bridge for Home Assistant
 Copyright 2026 patyiandras (github.com/patyiandras)
 
+MQTT hardening and regression tests adapted from JoanManel's contribution:
+https://github.com/JoanManel/smartthings-edge-mqtt-bridge/pull/1
+Reviewed revision: 8c7491bc846f473e4daef21e6d7b24853c684c41
+Local adaptations add bounded queue backpressure and per-device availability settings.
+
 This product is built from and includes modified copies of:
 
 - SmartThingsEdgeDrivers

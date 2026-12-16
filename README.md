@@ -31,11 +31,15 @@ Every Edge driver gets the `st_bridge` module attached (one line before `driver:
 - The hub-side "native" handlers are disabled, because with them the hub would emit events without
   running the Lua code, and the bridge would never see them.
 - Every driver also gets a diagnostic device in HA, "ST Bridge <driver>": online, memory, uptime,
-  events, commands, MQTT reconnects, and the last warning/error lines of the driver (`… last log`).
+  events, commands, MQTT reconnects, and sanitized warning/error summaries (`… last log`).
   This is useful because the hub's own log is only reachable on the LAN.
 - Per-device availability: mains-powered switches (plugs, relays, lamps) that stay silent get a
   refresh after 10 minutes, and become `unavailable` in HA after 20 minutes without an answer.
-  Battery devices, covers and sensors are always available.
+  Battery devices, covers and sensors follow bridge availability. Mains devices with refresh
+  start unavailable until a driver event is observed and keep being probed while offline.
+  The per-device **MQTT device availability** setting optionally enables faster checks:
+  refresh after 30 seconds, offline after 60 seconds. Conservative 10/20-minute timings
+  remain the default. A shared 10-second maintenance tick checks which probes are due.
 
 ## Drivers
 
@@ -105,15 +109,13 @@ minute the "ST Bridge <driver>" device and the entities appear in Home Assistant
 (*Settings → Devices & services → MQTT*).
 
 If the broker cannot be reached, the device keeps working in SmartThings, and the bridge retries
-with a backoff of up to 60 s. Spaces at the start or end of the values are ignored.
+with a backoff of up to 60 s. Host and user name are trimmed; password spaces are preserved.
 
 Troubleshooting: the diagnostic device only appears after the first successful connection, so look
 at the **broker log** first (Home Assistant: *Settings → Add-ons → Mosquitto broker → Log*):
 - `Client st_bridge_<driver> … disconnected: not authorised` → wrong user name or password.
-  Phone keyboards like to capitalise the first letter of the user name. Once connected, the
-  diagnostic device's *Last log* shows the earlier attempts, with the user name and password length
-  (never the password itself). A password with only letters, digits and simple symbols is the
-  safest choice.
+  Phone keyboards like to capitalise the first letter of the user name. MQTT diagnostics use
+  fixed error summaries; consult the original hub or broker logs for details.
 - No line from the hub at all → wrong host or port, or a firewall. Use the IP address, because the
   hub cannot resolve `.local` names.
 
@@ -158,6 +160,29 @@ anywhere: only HA changes them. The driver needs one device to start: create a h
 with this driver once, and delete it after the mirrored devices appear.
 
 ## Building from source
+
+### Bridge hardening
+
+Command validation, retained-command replay protection, MQTT session isolation, discovery
+cleanup and scoped ACL tooling are adapted from
+[JoanManel's PR #1](https://github.com/JoanManel/smartthings-edge-mqtt-bridge/pull/1)
+at `8c7491bc846f473e4daef21e6d7b24853c684c41`. Pilot-specific builds are not included.
+Outgoing MQTT queues are bounded; publishers yield to the writer when full, with a
+10-second stall timeout. Regression coverage includes 160-device discovery bursts.
+
+The ACL generator accepts device/profile metadata, never credentials:
+`python scripts/generate_acl.py examples/acl-manifest.example.json`.
+Replace the example IDs in an ignored `*.local.json` manifest and review the generated
+ACL before applying it to Mosquitto. It scopes each driver's state/discovery writes and
+command reads; alarm and motion-mirror extensions are excluded. Profile changes require
+updating ACLs, retaining obsolete discovery permissions until cleanup is complete.
+MQTT remains QoS 0 without TLS. Discovery cleanup is not persisted across driver restarts;
+offline removals are listed in diagnostics for manual cleanup.
+
+CI runs the Lua 5.3/5.4 suites, Python ACL/profile tests and isolated Mosquitto integration.
+It does not deploy to a hub. Hardware validation is still required before broad rollout.
+
+### Build commands
 
 ```
 git clone --depth 1 https://github.com/SmartThingsCommunity/SmartThingsEdgeDrivers.git vendor/SmartThingsEdgeDrivers
