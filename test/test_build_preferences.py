@@ -40,6 +40,15 @@ class ProfilePreferencesTest(unittest.TestCase):
         _, prefs = self.profile("name: switch\ncomponents: []\n", public=False)
         self.assertEqual([p["name"] for p in prefs], ["stbAvailMode"])
 
+    def test_inovelli_multiline_description(self):
+        original = ('name: switch\ncomponents: []\npreferences:\n'
+                    '  - name: parameter1\n    description: "Speed\n  Default=25 (2.5s)"\n'
+                    "    title: 'Dimmer\n  speed'\n    required: false\n")
+        text, prefs = self.profile(original)
+        self.assertIn('"Speed Default=25 (2.5s)"', text)
+        self.assertIn('"Dimmer speed"', text)
+        self.assertIn(yaml.safe_load(original)["preferences"][0], prefs)
+
     def test_empty_preferences(self):
         _, prefs = self.profile("name: switch\ncomponents: []\npreferences: []\n")
         self.assertEqual(len(prefs), 5)
