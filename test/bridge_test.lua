@@ -171,8 +171,23 @@ msg("homeassistant/status", "online")                   -- HA restart: rediscove
 assert(#handled == 4, "handled " .. #handled)
 assert(handled[1].command == "on" and #handled[1].args == 0)
 assert(handled[2].command == "setLevel" and handled[2].args[1] == 57 and math.type(handled[2].args[1]) == "integer")
+assert(next(handled[1].named_args) == nil and next(handled[1].positional_args) == nil)
+assert(handled[2].named_args.level == 57 and handled[2].positional_args[1] == 57)
 assert(handled[3].command == "setColorTemperature" and handled[3].args[1] == 2700)
 assert(handled[4].command == "setColor" and handled[4].args[1].hue == 33.3)
+
+do
+  local logger = require "log"
+  local old_handler, old_warn = driver.handle_capability_command, logger.warn
+  local warnings = {}
+  logger.warn = function(line) warnings[#warnings+1] = line end
+  driver.handle_capability_command = function() error("handler.lua:123: nil value fake-secret", 0) end
+  msg("stbc/dev-1/main/switch/cmd", "on")
+  driver.handle_capability_command, logger.warn = old_handler, old_warn
+  local output = table.concat(warnings, " ")
+  assert(output:find("dispatch on failed: nil value lua line 123", 1, true))
+  assert(not output:find("fake-secret", 1, true))
+end
 -- lamp is "off" in the fake state cache: colour commands are preceded by "on"
 lamp._state.main.switch.switch = "off"
 handled = {}
