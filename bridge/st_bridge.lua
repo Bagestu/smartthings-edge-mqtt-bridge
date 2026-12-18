@@ -71,6 +71,32 @@ local function evaluate_availability(device, now)
   return health.evaluate(now, bridge.last_seen[device.id], bridge.probed[device.id], probe_s, offline_s)
 end
 
+-- Match the argument tables supplied by Edge for switch commands.
+local function edge_command(c)
+  if c.capability == "switch" or c.capability == "switchLevel" or c.capability == "refresh" then
+    c.positional_args = {}
+    c.named_args = {}
+    if c.command == "setLevel" then
+      c.positional_args[1] = c.args[1]
+      c.named_args.level = c.args[1]
+    end
+  end
+  return c
+end
+
+-- Keep exception text, payloads and device identifiers out of diagnostics.
+local function dispatch_warning(c, err)
+  local reason, line = "other", "?"
+  if type(err) == "string" then
+    line = err:match("%.lua:(%d+):") or "?"
+    for _, kind in ipairs({"nil value", "bad argument", "attempt to call", "number expected", "assertion failed"}) do
+      if err:find(kind, 1, true) then reason = kind; break end
+    end
+  end
+  local op = ({on="on", off="off", setLevel="setLevel", refresh="refresh"})[c.command] or "other"
+  log.warn("[st_bridge] dispatch " .. op .. " failed: " .. reason .. " lua line " .. line)
+end
+
 local function set_error(code)
   local msg = security.bridge_error(code)
   bridge.last_error = ((os.date and os.date("!%H:%M:%S ")) or "") .. msg
@@ -201,7 +227,7 @@ function bridge.check_availability()
         device.thread:queue_event(function()
           if bridge.devices[id] ~= device or not tracked(device) then return end
           pcall(bridge.driver.handle_capability_command, bridge.driver, device,
-            { component = "main", capability = "refresh", command = "refresh", args = {} }, true)
+            edge_command({ component = "main", capability = "refresh", command = "refresh", args = {} }), true)
         end)
       end
     end
@@ -408,8 +434,8 @@ local function on_message(topic, payload, retained)
   local function dispatch(c)
     device.thread:queue_event(function()
       if not current() then return end
-      local ok, err = pcall(bridge.driver.handle_capability_command, bridge.driver, device, c, true)
-      if not ok then set_error("command") end
+      local ok, err = pcall(bridge.driver.handle_capability_command, bridge.driver, device, edge_command(c), true)
+      if not ok then set_error("command"); dispatch_warning(c, err) end
     end)
   end
   -- Preserve the upstream colour-before-on workaround, but never execute a
