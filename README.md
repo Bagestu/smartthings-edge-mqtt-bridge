@@ -1,22 +1,127 @@
-# SmartThings Edge → MQTT bridge for Home Assistant
+# SmartThings Edge MQTT bridge for Home Assistant
 
-Run your SmartThings hub's **Zigbee and Z-Wave devices locally in Home Assistant**, over MQTT,
-without the SmartThings cloud, and without re-pairing anything.
+Keep your SmartThings hub as the Zigbee and Z-Wave radio. Switch compatible devices without re-pairing or adding a radio to Home Assistant (HA).
 
-The drivers are the regular SmartThings Edge drivers (the official SmartThings ones and
-[Mariano's community drivers](https://github.com/Mariano-Github/Edge-Drivers-Beta)), with a small
-bridge module built in. The devices keep working in the SmartThings app, in routines and in STHM
-exactly as before. In addition, every device shows up in Home Assistant through MQTT discovery, and
-Home Assistant controls it directly on the hub, on your LAN.
+**Why this fork?** [Samsung announced changes to cloud API plans and limits](https://blog.smartthings.com/smartthings-updates/smartthings-api-additional-details-for-developers-and-business-partners/). I wanted everyday controls and automations to keep working on my LAN. SmartThings Edge runs Lua drivers on the hub. This fork adds MQTT to those drivers so routine commands and events take this path:
 
-- **Local**: hub ⇄ MQTT broker ⇄ Home Assistant. It keeps working when the internet is down.
-- **Fast**: events usually reach HA ~0.3 s before the SmartThings cloud integration would deliver them.
-- **No re-pairing**: you only switch the device's driver in the SmartThings app.
-- **Both ways**: state goes to HA. Commands from HA go through the driver's own command handlers, so they
-  behave exactly like commands from the SmartThings app.
+**Device ↔ SmartThings hub ↔ MQTT broker ↔ Home Assistant**
 
-> Unofficial community project. Not affiliated with Samsung SmartThings, Home Assistant or
-> Mariano Colmenarejo. Use at your own risk.
+You still need a Samsung account and internet access to set up and distribute drivers. Cloud services and remote access keep their own dependencies. Test offline behavior before relying on it.
+
+> **Maintainer note.** I'm a developer. I used AI extensively (“vibe coding”) and personally reviewed, analysed and tested the changes in this fork. The devices and automations I've migrated work in my Home Assistant installation. Your hardware, firmware and network may behave differently. This unofficial community project is provided **as is, without warranties of any kind**. See [LICENSE](LICENSE).
+
+## Start with one light or plug
+
+This is a technical, self-hosted setup. Try a noncritical device first. Keep its original driver installed and record its name, settings and HA entity IDs. Back up HA before migrating automations.
+
+### 1. Prepare MQTT
+
+- Connect [Home Assistant's MQTT integration](https://www.home-assistant.io/integrations/mqtt/) to a broker reachable from the hub. Enable discovery with the default `homeassistant` prefix.
+- Create a dedicated, non-admin broker account per driver. Disable anonymous access. **This bridge uses plaintext MQTT (QoS 0, no TLS).** Use a trusted, isolated LAN. Never expose port 1883 to the internet or reuse another password.
+- Restrict each account to its own topics. See the [ACL example below](#broker-permissions). Preserve access for HA and other existing clients.
+
+### 2. Build one driver
+
+Install [Git](https://git-scm.com/downloads), [Python 3](https://www.python.org/downloads/) and the [SmartThings CLI](https://github.com/SmartThingsCommunity/smartthings-cli). Run these commands in **Windows PowerShell**, one line at a time in the same window. Start in a short, writable folder.
+
+~~~powershell
+git clone https://github.com/Bagestu/smartthings-edge-mqtt-bridge.git
+Set-Location smartthings-edge-mqtt-bridge
+python -m venv .venv
+$Python = ".\.venv\Scripts\python.exe"
+& $Python -m pip install PyYAML
+git clone -c core.longpaths=true --depth 1 https://github.com/SmartThingsCommunity/SmartThingsEdgeDrivers.git vendor/SmartThingsEdgeDrivers
+~~~
+
+Find the current driver in **SmartThings → device → ⋮ → Driver**. Choose the matching source folder, for example `zigbee-switch`, `zwave-switch` or `zwave-sensor`. See [other build targets](deploy-list.txt).
+
+~~~powershell
+$Driver = "zigbee-switch"
+& $Python build.py "vendor/SmartThingsEdgeDrivers/drivers/SmartThings/$Driver" --public
+~~~
+
+Wait for `OK` and check the output path. **Always use `--public` for this guide.** It keeps credentials out of the package. It does not publish anything by itself.
+
+### 3. Install on your hub
+
+Follow [Samsung's driver channel guide](https://developer.smartthings.com/docs/devices/hub-connected/driver-channels/). Sign in when prompted. Create your own channel once, then select that channel and your hub during enrollment. Skip these two commands on subsequent builds.
+
+~~~powershell
+smartthings edge:channels:create
+smartthings edge:channels:enroll
+~~~
+
+Run `smartthings edge:channels` to find your channel ID. Package the driver:
+
+~~~powershell
+$ChannelId = Read-Host "Your channel ID"
+smartthings edge:drivers:package ".\build\public\${Driver}-mqtt" --channel $ChannelId
+~~~
+
+Wait about 90 seconds. Select your channel, hub and driver when prompted.
+
+~~~powershell
+smartthings edge:drivers:install
+smartthings edge:drivers:installed
+~~~
+
+Compare the installed version with the package output. A channel assignment alone doesn't confirm the hub is running that version. Repeat the build and install steps for each driver family.
+
+### 4. Connect one device
+
+1. In SmartThings, open **device → ⋮ → Driver → Select a different driver**. Choose the matching **(MQTT Bridge)** variant. If it isn't offered, stop and check compatibility.
+2. Open **device → ⋮ → Settings**. Enter the **broker's LAN IP**, port (usually `1883`), username and password. Do not enter the hub IP.
+3. Configure **one device per driver**. Devices using that driver share a connection. If several have a host configured, the first by device ID wins.
+4. In HA, open **Settings → Devices & services → MQTT**. Look for **ST Bridge** and your device. Check that a physical change updates HA, then switch from HA and confirm the physical result.
+
+### 5. Migrate safely
+
+- **Two similar entries?** A multichannel module may expose a parent light and a working child switch. Test each endpoint. A suffix such as `1` or `_2` alone proves nothing. Keep the parent until you understand its role.
+- **Moving from a light to a switch?** Use a switch group, `switch.turn_on` and `switch.turn_off`. Replace light-specific triggers with state transitions. A switch entity cannot dim.
+- Check dashboard buttons, long presses, helper groups, scenes, scripts, device targets and automation conditions. Keep disabled copies for rollback. Avoid running two copies at once.
+- Test with the WAN disconnected and LAN available, then after a broker restart. Keep the cloud integration until all dependencies are accounted for.
+- **Rollback:** select the original driver in SmartThings, restore the previous HA targets and re-enable only the original routines.
+
+## Troubleshooting
+
+<details>
+<summary>Missing devices, failed commands or old versions</summary>
+
+| Symptom | First check |
+|---|---|
+| No ST Bridge device | Check the broker log for a connection from the hub. Verify IP, firewall, credentials and ACLs. Diagnostics appear only after a successful connection. |
+| State works but control fails | Check the command topic permissions and the selected endpoint. Compare physical, SmartThings and HA control. |
+| Old version still installed | Verify the channel, allow time for propagation and run `smartthings edge:drivers:install` again. |
+| Need driver logs | Run `smartthings edge:drivers:logcat` on the same LAN. Redact logs before sharing. |
+
+</details>
+
+## Broker permissions
+
+<details>
+<summary>Generate and review a Mosquitto ACL</summary>
+
+Copy the [sample manifest](examples/acl-manifest.example.json). Edit the copy **before generating rules**. Supply the broker username, package key, SmartThings device IDs, components and capabilities for your devices. Never add passwords.
+
+~~~powershell
+Copy-Item examples/acl-manifest.example.json bridge.local.json
+notepad bridge.local.json
+~~~
+
+After saving, preview the rules:
+
+~~~powershell
+& $Python scripts/generate_acl.py bridge.local.json
+~~~
+
+Review and merge the output into your [Mosquitto access controls](https://mosquitto.org/man/mosquitto-conf-5.html). The generator covers bridge accounts only. Replacing the complete ACL could disconnect other clients. Update rules when devices or profiles change. Keep old discovery permissions until cleanup finishes. Alarm and motion-mirror extensions need separate rules.
+
+Keep local files private. The repository ignores `*.local.json`, `*.local.acl`, `.st-bridge.json` and `build/`. Never share private builds, credentials, invitations, device IDs or unredacted logs.
+
+</details>
+
+<details>
+<summary>Driver internals, supported examples and optional drivers</summary>
 
 ## How it works
 
@@ -43,7 +148,7 @@ Every Edge driver gets the `st_bridge` module attached (one line before `driver:
 
 ## Drivers
 
-All drivers are published as "<original name> (MQTT Bridge)". They install **next to** the original
+Public builds are named "<original name> (MQTT Bridge)". They install **next to** the original
 driver (different package key), so you can switch devices one by one and switch back at any time.
 
 | Driver | Based on | Typical devices |
@@ -68,63 +173,6 @@ Small fixes on top of upstream are in `patches/` (for example: original Xiaomi `
 support, GLEDOPTO GL-C-007 white channel, Qubino 2-channel relay false "on" reports, Qubino Flush
 Shutter "did not start" guard). LAN devices (Cast, Sonos, Shelly, …) and Matter devices are not
 part of this, because Home Assistant has native local integrations for them.
-
-## Installation
-
-### 1. MQTT broker and Home Assistant
-
-- An MQTT broker reachable from the hub, for example the **Mosquitto broker** add-on in Home Assistant.
-  Create a user for the bridge (e.g. `st_bridge`), or allow anonymous access.
-- The Home Assistant **MQTT** integration, with discovery enabled (this is the default).
-
-### 2. Install the drivers on your hub
-
-Open the channel invitation, sign in with your Samsung account, enroll your hub and install the
-drivers you need:
-
-**Channel invitation: https://bestow-regional.api.smartthings.com/invite/Boj0k8L37XlA**
-
-### 3. Switch a device to the bridge driver
-
-In the SmartThings app open the device → ⋮ → *Driver* → *Select a different driver* →
-choose the "(MQTT Bridge)" variant of its current driver.
-Or with the [SmartThings CLI](https://github.com/SmartThingsCommunity/smartthings-cli):
-`smartthings edge:drivers:switch <deviceId> --hub <hubId> --driver <driverId>`.
-
-### 4. Set the broker: once per driver, on any one of its devices
-
-In the SmartThings app open the settings of **one** device that uses the driver
-(device → ⋮ → *Settings*) and fill in:
-
-| Setting | Example |
-|---|---|
-| MQTT broker host | `192.168.1.10` (your Home Assistant / broker IP) |
-| MQTT broker port | `1883` |
-| MQTT user name | `st_bridge` (empty = anonymous) |
-| MQTT password | … |
-
-The driver has one MQTT connection for all its devices. The first device (by id) that has a broker
-host set is used, so you only need to fill in the settings on one device per driver. Within about a
-minute the "ST Bridge <driver>" device and the entities appear in Home Assistant
-(*Settings → Devices & services → MQTT*).
-
-If the broker cannot be reached, the device keeps working in SmartThings, and the bridge retries
-with a backoff of up to 60 s. Host and user name are trimmed; password spaces are preserved.
-
-Troubleshooting: the diagnostic device only appears after the first successful connection, so look
-at the **broker log** first (Home Assistant: *Settings → Add-ons → Mosquitto broker → Log*):
-- `Client st_bridge_<driver> … disconnected: not authorised` → wrong user name or password.
-  Phone keyboards like to capitalise the first letter of the user name. MQTT diagnostics use
-  fixed error summaries; consult the original hub or broker logs for details.
-- No line from the hub at all → wrong host or port, or a firewall. Use the IP address, because the
-  hub cannot resolve `.local` names.
-
-### Entity names
-
-The entity ids come from the SmartThings device label, e.g. `light.kitchen_lamp`. If you used the
-SmartThings cloud integration before, its entities already own these ids, so the bridge entities will
-get a `_2` suffix. Rename them in Home Assistant if needed. Disable the cloud entities, so a device is
-not controlled from two places.
 
 ## Own drivers
 
@@ -159,9 +207,10 @@ The devices only have the standard `motionSensor` capability, so they cannot be 
 anywhere: only HA changes them. The driver needs one device to start: create a hub-local virtual device
 with this driver once, and delete it after the mirrored devices appear.
 
-## Building from source
+</details>
 
-### Bridge hardening
+<details>
+<summary>Development, testing and upstream patches</summary>
 
 Command validation, retained-command replay protection, MQTT session isolation, discovery
 cleanup and scoped ACL tooling are adapted from
@@ -170,36 +219,15 @@ at `8c7491bc846f473e4daef21e6d7b24853c684c41`. Pilot-specific builds are not inc
 Outgoing MQTT queues are bounded; publishers yield to the writer when full, with a
 10-second stall timeout. Regression coverage includes 160-device discovery bursts.
 
-The ACL generator accepts device/profile metadata, never credentials:
-`python scripts/generate_acl.py examples/acl-manifest.example.json`.
-Replace the example IDs in an ignored `*.local.json` manifest and review the generated
-ACL before applying it to Mosquitto. It scopes each driver's state/discovery writes and
-command reads; alarm and motion-mirror extensions are excluded. Profile changes require
-updating ACLs, retaining obsolete discovery permissions until cleanup is complete.
-MQTT remains QoS 0 without TLS. Discovery cleanup is not persisted across driver restarts;
-offline removals are listed in diagnostics for manual cleanup.
-
 CI runs the Lua 5.3/5.4 suites, Python ACL/profile tests and isolated Mosquitto integration.
 It does not deploy to a hub. Hardware validation is still required before broad rollout.
 
-### Build commands
-
-```
-git clone --depth 1 https://github.com/SmartThingsCommunity/SmartThingsEdgeDrivers.git vendor/SmartThingsEdgeDrivers
-git clone --depth 1 https://github.com/Mariano-Github/Edge-Drivers-Beta.git vendor/Edge-Drivers-Beta
-pip install pyyaml
-python build.py vendor/SmartThingsEdgeDrivers/drivers/SmartThings/zigbee-switch --public
-smartthings edge:drivers:package build/public/zigbee-switch-mqtt --channel <yourChannelId>
-```
-
 `build.py` works on a copy of the upstream driver: it applies `patches/<driver>/patch.json`, disables
 the native handlers, adds the bridge modules and the broker settings to every profile, and attaches
-the bridge. `deploy-list.txt` lists the drivers that are published. The patches check that every
+the bridge. `deploy-list.txt` lists the drivers available as build targets. The patches check that every
 replaced text occurs exactly once, so an upstream change cannot silently break a patch.
 
-Without `--public` the broker is baked into the driver from a `.st-bridge.json` file
-(`{"host": …, "port": …, "username": …, "password": …}`, path from `ST_BRIDGE_SECRETS`). This is
-for private builds only: never publish such a build.
+MQTT discovery cleanup does not persist across restarts. Check diagnostics for pending removals. Never publish a private build, which embeds broker credentials.
 
 Offline tests (Lua 5.3 on [fengari](https://github.com/fengari-lua/fengari), SmartThings `lua_libs`
 from the SmartThingsEdgeDrivers releases in `vendor/lua_libs/`):
@@ -210,12 +238,11 @@ node test/run.js                              # bridge
 node test/run.js test/public_broker_test.lua  # broker from device settings
 ```
 
-Notes from deployment:
-- Upload with `--channel` but **without** `--hub`, wait ~90 s, then install. An immediate install
-  can fail with a 404, and that version then cannot be installed.
-- After about 10 uploads in a row the API rate-limits (`TooManyRequestError`); wait a few minutes.
+</details>
 
 ## License and credits
+
+Forked from [patyiandras/smartthings-edge-mqtt-bridge](https://github.com/patyiandras/smartthings-edge-mqtt-bridge). See [NOTICE](NOTICE) for attribution.
 
 Apache License 2.0, see `LICENSE` and `NOTICE`. The drivers are built from
 [SmartThingsEdgeDrivers](https://github.com/SmartThingsCommunity/SmartThingsEdgeDrivers)
